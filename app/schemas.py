@@ -1,0 +1,97 @@
+"""
+Pydantic request/response models for the 5 endpoints defined in
+challenge-testing-brief.md §2. Field names and shapes mirror that document
+exactly so the judge harness's JSON maps onto these without translation.
+"""
+from __future__ import annotations
+
+from typing import Any, Literal, Optional
+
+from pydantic import BaseModel, Field
+
+Scope = Literal["category", "merchant", "customer", "trigger"]
+CTA = Literal["binary_yes_stop", "open_ended", "none"]
+SendAs = Literal["vera", "merchant_on_behalf"]
+ReplyAction = Literal["send", "wait", "end"]
+
+
+# --- /v1/context -----------------------------------------------------
+
+class ContextPush(BaseModel):
+    scope: Scope
+    context_id: str
+    version: int
+    payload: dict[str, Any]
+    delivered_at: str
+
+
+class ContextAck(BaseModel):
+    accepted: bool
+    ack_id: Optional[str] = None
+    stored_at: Optional[str] = None
+    reason: Optional[str] = None
+    current_version: Optional[int] = None
+    details: Optional[str] = None
+
+
+# --- /v1/tick ----------------------------------------------------------
+
+class TickRequest(BaseModel):
+    now: str
+    available_triggers: list[str] = Field(default_factory=list)
+
+
+class ComposedAction(BaseModel):
+    conversation_id: str
+    merchant_id: str
+    customer_id: Optional[str] = None
+    send_as: SendAs
+    trigger_id: str
+    template_name: str
+    template_params: list[str] = Field(default_factory=list)
+    body: str
+    cta: CTA
+    suppression_key: str
+    rationale: str
+
+
+class TickResponse(BaseModel):
+    actions: list[ComposedAction] = Field(default_factory=list)
+
+
+# --- /v1/reply -----------------------------------------------------
+
+class ReplyRequest(BaseModel):
+    conversation_id: str
+    merchant_id: Optional[str] = None
+    customer_id: Optional[str] = None
+    from_role: str
+    message: str
+    received_at: str
+    turn_number: int
+
+
+class ReplyResponse(BaseModel):
+    action: ReplyAction
+    body: Optional[str] = None
+    cta: Optional[CTA] = None
+    wait_seconds: Optional[int] = None
+    rationale: str
+
+
+# --- /v1/healthz & /v1/metadata -----------------------------------------
+
+class HealthzResponse(BaseModel):
+    status: Literal["ok"]
+    uptime_seconds: int
+    contexts_loaded: dict[str, int]
+
+
+class MetadataResponse(BaseModel):
+    team_name: str
+    team_members: list[str]
+    model: str
+    approach: str
+    contact_email: str
+    version: str
+    submitted_at: str
