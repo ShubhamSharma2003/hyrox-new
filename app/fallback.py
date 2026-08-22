@@ -109,6 +109,29 @@ def fallback_compose(
     return {"body": body.strip(), "cta": "open_ended", "rationale": rationale}
 
 
+def fallback_nudge() -> dict[str, Any]:
+    """First-strike response to a probable canned auto-reply: one lightweight,
+    low-effort attempt to reach a real person, per challenge-brief.md Pattern B."""
+    return {
+        "action": "send",
+        "body": "Understood — before I loop in your team, want to take a quick look yourself? Takes 2 minutes.",
+        "cta": "open_ended",
+        "wait_seconds": None,
+        "rationale": "Fallback composer: probable canned auto-reply detected; one lightweight nudge before exiting.",
+    }
+
+
+def fallback_apology() -> dict[str, Any]:
+    """First-strike response to hostile/annoyed input: apologize briefly, don't re-pitch."""
+    return {
+        "action": "send",
+        "body": "Sorry to have bothered you — I'll stop here.",
+        "cta": "none",
+        "wait_seconds": None,
+        "rationale": "Fallback composer: hostile signal detected; apologizing without re-pitching.",
+    }
+
+
 def fallback_reply(latest_message: str) -> dict[str, Any]:
     """Used only if the LLM reply path fails outright. Ends politely rather than guessing."""
     return {
