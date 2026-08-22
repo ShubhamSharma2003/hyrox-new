@@ -33,6 +33,12 @@ class Settings:
     # headroom under that 15s for our own fallback + serialization.
     llm_timeout_seconds: float = float(os.environ.get("LLM_TIMEOUT_SECONDS", "12"))
     llm_max_tokens: int = int(os.environ.get("LLM_MAX_TOKENS", "1024"))
+    # Ceiling on simultaneous in-flight LLM calls. A single tick can carry up
+    # to tick_action_cap (20) triggers; firing 20 concurrent completions every
+    # 5 minutes for an hour is a good way to collect 429s from the provider
+    # and lose whole ticks to rate-limit backoff. Bounding concurrency trades
+    # a little latency for surviving the full 60-minute window.
+    llm_max_concurrency: int = int(os.environ.get("LLM_MAX_CONCURRENCY", "6"))
 
     # --- Team / metadata -----------------------------------------------
     team_name: str = os.environ.get("TEAM_NAME", "Team Vera")

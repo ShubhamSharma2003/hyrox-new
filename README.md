@@ -135,6 +135,11 @@ challenge page tells you to pass. Defaults here are `LLM_TIMEOUT_SECONDS=12`
 and `TICK_BUDGET_SECONDS=13`, leaving headroom under 15s for the fallback path
 and serialization. Both are env-configurable if the real harness proves looser.
 
+Concurrent LLM calls are bounded by `LLM_MAX_CONCURRENCY` (default 6). A tick
+can carry up to 20 triggers; firing 20 completions at once every five minutes
+for an hour invites provider 429s and costs whole ticks to backoff, so
+concurrency is capped in exchange for a little latency.
+
 ## Repository layout
 
 ```
@@ -154,6 +159,7 @@ app/
   llm/               provider abstraction (Anthropic default, OpenAI optional)
 conversation_handlers.py   optional standalone multi-turn demo (challenge-brief.md §7.4)
 scripts/build_submission.py  generates submission.jsonl from the 30 canonical test pairs
+scripts/harness_smoke.py     replays the official simulator's scenarios without an API key
 dataset/             seed dataset + generate_dataset.py (provided by the challenge)
 tests/               62 pytest tests, no LLM key required (LLM_PROVIDER=none)
 ```
@@ -179,7 +185,18 @@ Health check: `curl localhost:8080/v1/healthz`
 pytest                 # 62 tests, runs with LLM_PROVIDER=none — no API key needed
 ```
 
-Against a running instance, use the provided harness for a scored dry run:
+`judge_simulator.py` exits at startup if no scorer API key is set, so it
+can't be used to sanity-check endpoints before you have one. For that, a
+no-key behavioural check replays the same four scenarios (same request
+shapes, same `conv_auto_1..4` conversation-id pattern, same pass/fail
+heuristics) with no scoring:
+
+```bash
+python3 scripts/harness_smoke.py                   # in-process
+python3 scripts/harness_smoke.py https://your-bot  # against a deployment
+```
+
+Then run the real scored harness before submitting:
 
 ```bash
 python3 dataset/generate_dataset.py --seed-dir dataset --out dataset/expanded

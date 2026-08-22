@@ -42,6 +42,18 @@ MAX_ATTEMPTS = 2  # 1 initial + 1 retry with corrective feedback, sharing one ti
 
 _compose_cache: dict[str, dict[str, str]] = {}
 
+# Bounds simultaneous provider calls across the whole process (see
+# settings.llm_max_concurrency). Created lazily so it binds to the running
+# loop rather than import-time.
+_llm_semaphore: asyncio.Semaphore | None = None
+
+
+def _get_semaphore() -> asyncio.Semaphore:
+    global _llm_semaphore
+    if _llm_semaphore is None:
+        _llm_semaphore = asyncio.Semaphore(settings.llm_max_concurrency)
+    return _llm_semaphore
+
 
 def _canonical_hash(*parts: Any) -> str:
     blob = json.dumps(parts, sort_keys=True, default=str, ensure_ascii=False)
@@ -103,13 +115,14 @@ async def _compose_uncached(
         )
         for attempt in range(MAX_ATTEMPTS):
             try:
-                raw = await provider.complete_json(
-                    system=SYSTEM_PROMPT,
-                    user=user_prompt,
-                    json_schema=COMPOSE_SCHEMA,
-                    schema_name="compose_message",
-                    max_tokens=settings.llm_max_tokens,
-                )
+                async with _get_semaphore():
+                    raw = await provider.complete_json(
+                        system=SYSTEM_PROMPT,
+                        user=user_prompt,
+                        json_schema=COMPOSE_SCHEMA,
+                        schema_name="compose_message",
+                        max_tokens=settings.llm_max_tokens,
+                    )
                 data = json.loads(raw)
             except (LLMError, json.JSONDecodeError) as exc:
                 logger.warning("compose LLM call failed on attempt %d: %s", attempt + 1, exc)
@@ -167,13 +180,14 @@ async def compose_reply(
         )
         for attempt in range(MAX_ATTEMPTS):
             try:
-                raw = await provider.complete_json(
-                    system=REPLY_SYSTEM_PROMPT,
-                    user=user_prompt,
-                    json_schema=REPLY_SCHEMA,
-                    schema_name="reply_decision",
-                    max_tokens=settings.llm_max_tokens,
-                )
+                async with _get_semaphore():
+                    raw = await provider.complete_json(
+                        system=REPLY_SYSTEM_PROMPT,
+                        user=user_prompt,
+                        json_schema=REPLY_SCHEMA,
+                        schema_name="reply_decision",
+                        max_tokens=settings.llm_max_tokens,
+                    )
                 data = json.loads(raw)
             except (LLMError, json.JSONDecodeError) as exc:
                 logger.warning("reply LLM call failed on attempt %d: %s", attempt + 1, exc)
