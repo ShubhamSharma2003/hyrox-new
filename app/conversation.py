@@ -67,11 +67,14 @@ async def handle_reply(
     timeout_seconds: Optional[float] = None,
 ) -> dict[str, Any]:
     conv = conversation_store.get_or_create(conversation_id, merchant_id=merchant_id, customer_id=customer_id)
+
+    # Compute repeat-detection against history BEFORE appending this turn —
+    # otherwise the just-appended message would always match "itself".
+    is_repeat = _is_repeat_of_last(conv, from_role, message)
     conversation_store.append_turn(conversation_id, Turn(ts=time.time(), role=from_role, body=message))
 
     is_hostile = contains_hostile_language(message)
     is_canned = looks_like_canned_auto_reply(message)
-    is_repeat = _is_repeat_of_last(conv, from_role, message)
     has_commitment = signals_explicit_commitment(message)
     wants_time = signals_wants_time(message)
 

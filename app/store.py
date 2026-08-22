@@ -152,6 +152,12 @@ class ConversationStore:
         with self._lock:
             self._sent_bodies.setdefault(merchant_id, set()).add(norm)
 
+    def sent_bodies_for(self, merchant_id: Optional[str]) -> list[str]:
+        if not merchant_id:
+            return []
+        with self._lock:
+            return list(self._sent_bodies.get(merchant_id, set()))
+
     def was_body_sent(self, merchant_id: Optional[str], body: str) -> bool:
         if not merchant_id:
             return False

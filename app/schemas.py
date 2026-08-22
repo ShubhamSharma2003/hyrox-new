@@ -18,7 +18,11 @@ ReplyAction = Literal["send", "wait", "end"]
 # --- /v1/context -----------------------------------------------------
 
 class ContextPush(BaseModel):
-    scope: Scope
+    # Deliberately `str`, not the `Scope` Literal: an invalid scope must reach
+    # the handler so it can return the spec's documented 400 body
+    # ({"accepted": false, "reason": "invalid_scope", ...}) instead of a
+    # generic pydantic validation error.
+    scope: str
     context_id: str
     version: int
     payload: dict[str, Any]
