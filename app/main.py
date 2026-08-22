@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -44,16 +45,18 @@ logger = logging.getLogger(__name__)
 
 VALID_SCOPES = {"category", "merchant", "customer", "trigger"}
 
-app = FastAPI(title="Vera Message Engine", version=settings.bot_version)
-
 _provider: Optional[LLMProvider] = None
 
 
-@app.on_event("startup")
-async def _startup() -> None:
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
     global _provider
     _provider = build_provider()
     logger.info("LLM provider: %s", _provider.name if _provider else "none (fallback composer only)")
+    yield
+
+
+app = FastAPI(title="Vera Message Engine", version=settings.bot_version, lifespan=_lifespan)
 
 
 @app.exception_handler(RequestValidationError)

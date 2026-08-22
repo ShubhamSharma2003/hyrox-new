@@ -129,7 +129,7 @@ def looks_like_canned_auto_reply(text: str) -> bool:
     canned_markers = [
         "thank you for contacting", "will get back to you", "we have received your message",
         "team will respond", "automated assistant", "automated reply", "currently unavailable",
-        "hamari team tak pahuncha", "shukriya", "will revert shortly", "busy right now",
+        "hamari team tak pahuncha", "shukriya", "will revert shortly",
     ]
     lower = text.lower()
     return any(m in lower for m in canned_markers)
