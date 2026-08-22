@@ -45,6 +45,7 @@ def build_provider() -> LLMProvider | None:
             api_key=settings.openai_api_key,
             model=settings.llm_model,
             timeout_seconds=settings.llm_timeout_seconds,
+            effort=settings.llm_effort,
         )
 
     logger.warning("Unknown LLM_PROVIDER=%r; using fallback composer only", provider)

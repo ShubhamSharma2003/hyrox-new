@@ -235,10 +235,14 @@ REPLY_SCHEMA: dict[str, Any] = {
             "type": ["string", "null"],
             "description": "Required when action is 'send'. Null otherwise.",
         },
+        # Deliberately NOT nullable. Mixing null into an enum alongside a
+        # union type is fragile under OpenAI's strict structured outputs, and
+        # there's no need for it: "none" already means "no call-to-action",
+        # and this field is only read when action == "send".
         "cta": {
-            "type": ["string", "null"],
-            "enum": ["binary_yes_stop", "open_ended", "none", None],
-            "description": "Required when action is 'send'. Null otherwise.",
+            "type": "string",
+            "enum": ["binary_yes_stop", "open_ended", "none"],
+            "description": "The call-to-action when action is 'send'; use 'none' otherwise.",
         },
         "wait_seconds": {
             "type": ["integer", "null"],

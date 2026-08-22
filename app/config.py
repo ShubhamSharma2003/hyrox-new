@@ -15,13 +15,35 @@ def _env_list(name: str, default: str) -> list[str]:
     return [x.strip() for x in raw.split(",") if x.strip()]
 
 
+# Sensible default model per provider. Without this, switching LLM_PROVIDER
+# without also setting LLM_MODEL would send one vendor's model id to the
+# other vendor's API — every call 400s and the bot silently spends the whole
+# test on the fallback composer, which is a very quiet way to score badly.
+_DEFAULT_MODELS = {
+    "anthropic": "claude-opus-5",
+    "openai": "gpt-4o",
+}
+
+
+def _default_model(provider: str) -> str:
+    return _DEFAULT_MODELS.get(provider, "gpt-4o")
+
+
+def _resolve_model() -> str:
+    provider = os.environ.get("LLM_PROVIDER", "openai").lower()
+    explicit = os.environ.get("LLM_MODEL", "").strip()
+    return explicit or _default_model(provider)
+
+
 @dataclass(frozen=True)
 class Settings:
     # --- LLM provider -------------------------------------------------
     # "anthropic" | "openai" | "none" (none = always use the deterministic
     # fallback composer; useful for tests / running with no API key at all).
-    llm_provider: str = os.environ.get("LLM_PROVIDER", "anthropic").lower()
-    llm_model: str = os.environ.get("LLM_MODEL", "claude-opus-5")
+    llm_provider: str = os.environ.get("LLM_PROVIDER", "openai").lower()
+    llm_model: str = _resolve_model()
+    # Reasoning depth. Maps to Anthropic's output_config.effort and OpenAI's
+    # reasoning_effort; silently dropped for models that accept neither.
     llm_effort: str = os.environ.get("LLM_EFFORT", "medium")
     anthropic_api_key: str | None = os.environ.get("ANTHROPIC_API_KEY")
     openai_api_key: str | None = os.environ.get("OPENAI_API_KEY")

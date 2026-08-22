@@ -23,7 +23,7 @@ Judge Harness  ──HTTP/JSON──►  FastAPI (app/main.py)
                         ┌───────────┴───────────┐
                         ▼                       ▼
                  app/llm/*Provider      app/fallback.py
-                 (Anthropic / OpenAI,   (deterministic template,
+                 (OpenAI / Anthropic,   (deterministic template,
                   JSON-schema output)    used on any LLM failure)
 ```
 
@@ -35,7 +35,7 @@ Judge Harness  ──HTTP/JSON──►  FastAPI (app/main.py)
   a generic fallback — the FAQ is explicit that "the exam is fresh scenarios",
   so the composer must work for a trigger kind it's never seen, not just the
   ones in the seed dataset). Output is constrained to a JSON schema
-  (`output_config.format` on Anthropic, `response_format` on OpenAI) so there's
+  (`response_format` on OpenAI, `output_config.format` on Anthropic) so there's
   no free-text parsing to get wrong.
 - **Validation + retry** (`app/validation.py`): checks the rubric's explicit
   penalty conditions — empty body, invalid CTA, taboo vocabulary for the
@@ -65,17 +65,23 @@ Judge Harness  ──HTTP/JSON──►  FastAPI (app/main.py)
   tick** — the FAQ permits more, but two messages on one phone inside a
   five-minute tick reads as spam, and restraint is explicitly rewarded.
 
-## Determinism, without temperature
+## Determinism, without relying on temperature
 
 The brief asks for `compose()` to be deterministic and suggests
-`temperature=0`. Claude 5-family models (and OpenAI's newer reasoning models)
-removed sampling controls entirely — there's no `temperature` to pin. Instead,
+`temperature=0`. That alone can't carry the guarantee any more: the newer
+reasoning models reject `temperature` outright (Claude's 5-family removed
+sampling controls entirely; OpenAI's o-series and gpt-5 accept only the
+default), and even at temperature 0 sampling is not a contractual guarantee of
+identical output.
+
+So `temperature=0` is still sent wherever the model accepts it — it reduces
+drift and costs nothing — but the actual guarantee lives one layer up:
 `compose_cached()` memoizes on a canonical hash of the exact four-context
-input: calling `compose()` twice with byte-identical inputs always returns the
-byte-identical output, regardless of what the model would sample the second
-time around. This is verified directly in `tests/test_composer.py` with a fake
-provider that returns *different* content on each call — the test proves the
-cache, not incidental model stability.
+input, so calling `compose()` twice with byte-identical inputs returns
+byte-identical output regardless of what the model would have sampled. This is
+verified in `tests/test_composer.py` with a fake provider that deliberately
+returns *different* content on each call — the test proves the cache, not
+incidental model stability.
 
 ## Tradeoffs
 
@@ -98,8 +104,19 @@ cache, not incidental model stability.
   wrong for a real production Vera.
 - **Two LLM providers, not seven.** `judge_simulator.py` supports seven for
   judge-side flexibility; the bot only needs one good one plus a fallback.
-  Anthropic is the default; OpenAI is a one-line env change
-  (`LLM_PROVIDER=openai`) if a key or quota issue comes up mid-test.
+  OpenAI is the default (`LLM_PROVIDER=openai`); Anthropic is a one-line env
+  change if a key or quota issue comes up mid-test.
+- **The OpenAI provider discovers each model's parameter constraints at
+  runtime** rather than carrying a model→parameters table. OpenAI's
+  chat-completions parameters are not uniform: reasoning models (o-series,
+  gpt-5) reject `temperature` and require `max_completion_tokens`, while older
+  models predate `json_schema` structured outputs. A hardcoded table would be
+  wrong the moment a new model ships, and the failure is silent — every call
+  400s, the composer quietly falls back to templates, and the bot writes
+  generic messages for a whole judged window without erroring. So the provider
+  starts with the richest request and, on a 400 naming a parameter, adapts and
+  retries; the adaptation is remembered, so discovery costs a couple of calls
+  once at startup and nothing after. Covered by `tests/test_openai_provider.py`.
 - **The fallback composer is deliberately plain, not clever.** Its job is to
   guarantee a grounded, non-fabricated, schema-valid response inside the time
   budget when the LLM path fails — not to score well on its own. It only
@@ -156,12 +173,12 @@ app/
   derive.py          fields computed from context, never asked of the LLM
                      (send_as, suppression_key, conversation_id, template)
   prompts.py         system prompt, trigger-kind framing hints, JSON schemas
-  llm/               provider abstraction (Anthropic default, OpenAI optional)
+  llm/               provider abstraction (OpenAI default, Anthropic optional)
 conversation_handlers.py   optional standalone multi-turn demo (challenge-brief.md §7.4)
 scripts/build_submission.py  generates submission.jsonl from the 30 canonical test pairs
 scripts/harness_smoke.py     replays the official simulator's scenarios without an API key
 dataset/             seed dataset + generate_dataset.py (provided by the challenge)
-tests/               62 pytest tests, no LLM key required (LLM_PROVIDER=none)
+tests/               73 pytest tests, no LLM key required (LLM_PROVIDER=none)
 ```
 
 ## Running locally
@@ -170,7 +187,7 @@ tests/               62 pytest tests, no LLM key required (LLM_PROVIDER=none)
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
-cp .env.example .env   # fill in ANTHROPIC_API_KEY (or leave LLM_PROVIDER=none)
+cp .env.example .env   # fill in OPENAI_API_KEY (or set LLM_PROVIDER=none to run keyless)
 export $(cat .env | xargs)
 
 uvicorn bot:app --host 0.0.0.0 --port 8080
@@ -182,7 +199,7 @@ Health check: `curl localhost:8080/v1/healthz`
 ## Testing
 
 ```bash
-pytest                 # 62 tests, runs with LLM_PROVIDER=none — no API key needed
+pytest                 # 73 tests, runs with LLM_PROVIDER=none — no API key needed
 ```
 
 `judge_simulator.py` exits at startup if no scorer API key is set, so it
