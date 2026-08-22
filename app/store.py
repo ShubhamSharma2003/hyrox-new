@@ -115,6 +115,18 @@ class ConversationStore:
         # cross-conversation anti-repetition per challenge-brief.md §11).
         self._sent_bodies: dict[str, set[str]] = {}
         self._suppressed: set[str] = set()
+        # merchant_id -> counters that must survive across conversations.
+        # A WhatsApp Business auto-responder is a property of the merchant's
+        # phone number, not of one thread: the same canned text arriving in
+        # three different conversations is the same auto-responder, and the
+        # official judge_simulator.py's auto-reply scenario sends exactly
+        # that (a fresh conversation_id per turn). Counting only per
+        # conversation would let a bot nudge that auto-responder forever.
+        self._merchant_auto_reply_strikes: dict[str, int] = {}
+        self._merchant_hostile_strikes: dict[str, int] = {}
+        # merchant_id -> normalized inbound bodies seen, for cross-conversation
+        # repeat detection.
+        self._inbound_bodies: dict[str, set[str]] = {}
 
     def get(self, conversation_id: str) -> Optional[Conversation]:
         with self._lock:
@@ -165,6 +177,58 @@ class ConversationStore:
         with self._lock:
             return norm in self._sent_bodies.get(merchant_id, set())
 
+    def note_inbound_body(self, merchant_id: Optional[str], body: str) -> bool:
+        """Record an inbound message for this merchant. Returns True if this
+        exact body was already seen from them before (in any conversation)."""
+        if not merchant_id:
+            return False
+        norm = _normalize(body)
+        with self._lock:
+            seen = self._inbound_bodies.setdefault(merchant_id, set())
+            already = norm in seen
+            seen.add(norm)
+            return already
+
+    def seed_merchant_counters(
+        self, merchant_id: Optional[str], auto_reply_strikes: int, hostile_strikes: int
+    ) -> None:
+        """Restore merchant-scoped counters into a fresh store. Used by callers
+        that don't keep a long-lived process (see conversation_handlers.py),
+        so the strike floors behave identically there and in the running bot."""
+        if not merchant_id:
+            return
+        with self._lock:
+            self._merchant_auto_reply_strikes[merchant_id] = auto_reply_strikes
+            self._merchant_hostile_strikes[merchant_id] = hostile_strikes
+
+    def bump_auto_reply_strikes(self, merchant_id: Optional[str]) -> int:
+        if not merchant_id:
+            return 0
+        with self._lock:
+            n = self._merchant_auto_reply_strikes.get(merchant_id, 0) + 1
+            self._merchant_auto_reply_strikes[merchant_id] = n
+            return n
+
+    def auto_reply_strikes(self, merchant_id: Optional[str]) -> int:
+        if not merchant_id:
+            return 0
+        with self._lock:
+            return self._merchant_auto_reply_strikes.get(merchant_id, 0)
+
+    def bump_hostile_strikes(self, merchant_id: Optional[str]) -> int:
+        if not merchant_id:
+            return 0
+        with self._lock:
+            n = self._merchant_hostile_strikes.get(merchant_id, 0) + 1
+            self._merchant_hostile_strikes[merchant_id] = n
+            return n
+
+    def hostile_strikes(self, merchant_id: Optional[str]) -> int:
+        if not merchant_id:
+            return 0
+        with self._lock:
+            return self._merchant_hostile_strikes.get(merchant_id, 0)
+
     def mark_suppressed(self, suppression_key: str) -> None:
         with self._lock:
             self._suppressed.add(suppression_key)
@@ -178,6 +242,9 @@ class ConversationStore:
             self._conversations.clear()
             self._sent_bodies.clear()
             self._suppressed.clear()
+            self._merchant_auto_reply_strikes.clear()
+            self._merchant_hostile_strikes.clear()
+            self._inbound_bodies.clear()
 
 
 def _normalize(text: str) -> str:

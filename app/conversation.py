@@ -16,7 +16,7 @@ import time
 from typing import Any, Optional
 
 from app.composer import compose_reply
-from app.fallback import fallback_apology, fallback_nudge
+from app.fallback import fallback_action_ack, fallback_apology, fallback_nudge
 from app.llm.base import LLMProvider
 from app.store import Conversation, ConversationStore, Turn
 from app.validation import (
@@ -68,9 +68,12 @@ async def handle_reply(
 ) -> dict[str, Any]:
     conv = conversation_store.get_or_create(conversation_id, merchant_id=merchant_id, customer_id=customer_id)
 
-    # Compute repeat-detection against history BEFORE appending this turn —
-    # otherwise the just-appended message would always match "itself".
-    is_repeat = _is_repeat_of_last(conv, from_role, message)
+    # Compute repeat-detection BEFORE appending this turn — otherwise the
+    # just-appended message would always match "itself". Repetition is
+    # checked both within this thread and across every thread with the same
+    # merchant, because an auto-responder answers each new thread identically.
+    is_repeat_in_thread = _is_repeat_of_last(conv, from_role, message)
+    is_repeat_for_merchant = conversation_store.note_inbound_body(merchant_id, message)
     conversation_store.append_turn(conversation_id, Turn(ts=time.time(), role=from_role, body=message))
 
     is_hostile = contains_hostile_language(message)
@@ -78,12 +81,19 @@ async def handle_reply(
     has_commitment = signals_explicit_commitment(message)
     wants_time = signals_wants_time(message)
 
-    probable_auto_reply = is_canned or is_repeat
+    probable_auto_reply = is_canned or is_repeat_in_thread or is_repeat_for_merchant
 
     # --- Deterministic floors -------------------------------------------
+    # Strikes are counted per merchant, not per conversation: the auto-responder
+    # (or the annoyed human) is attached to the phone number, so a fresh
+    # conversation_id must not reset our patience with them.
+    auto_strikes = conv.auto_reply_strikes
+    hostile_strikes = conv.hostile_strikes
+
     if probable_auto_reply:
-        conv.auto_reply_strikes += 1
-        if conv.auto_reply_strikes >= 2:
+        auto_strikes = conversation_store.bump_auto_reply_strikes(merchant_id) or (conv.auto_reply_strikes + 1)
+        conv.auto_reply_strikes = auto_strikes
+        if auto_strikes >= 2:
             decision = {
                 "action": "end",
                 "rationale": "Repeated canned/auto-reply pattern after one nudge attempt; exiting gracefully "
@@ -92,8 +102,9 @@ async def handle_reply(
             return _finalize(conversation_store, conversation_id, conv, decision, merchant_id)
 
     if is_hostile:
-        conv.hostile_strikes += 1
-        if conv.hostile_strikes >= 2:
+        hostile_strikes = conversation_store.bump_hostile_strikes(merchant_id) or (conv.hostile_strikes + 1)
+        conv.hostile_strikes = hostile_strikes
+        if hostile_strikes >= 2:
             decision = {"action": "end", "rationale": "Hostile message after an apology; ending the conversation."}
             return _finalize(conversation_store, conversation_id, conv, decision, merchant_id)
 
@@ -108,9 +119,9 @@ async def handle_reply(
     # --- LLM-driven path within whatever floor applies -------------------
     heuristic_flags = {
         "probable_auto_reply": probable_auto_reply,
-        "auto_reply_strikes_so_far": conv.auto_reply_strikes,
+        "auto_reply_strikes_so_far": auto_strikes,
         "hostile": is_hostile,
-        "hostile_strikes_so_far": conv.hostile_strikes,
+        "hostile_strikes_so_far": hostile_strikes,
         "explicit_commitment_detected": has_commitment,
         "bot_was_mid_pitch_or_qualifying": conv.awaiting_qualification,
     }
@@ -135,10 +146,16 @@ async def handle_reply(
     # auto-reply/hostile signal gets one lightweight attempt before ending,
     # not an immediate exit. Only the second strike is allowed to end.
     if decision.get("action") == "end":
-        if probable_auto_reply and conv.auto_reply_strikes <= 1:
+        if probable_auto_reply and auto_strikes <= 1:
             decision = fallback_nudge()
-        elif is_hostile and conv.hostile_strikes <= 1:
+        elif is_hostile and hostile_strikes <= 1:
             decision = fallback_apology()
+        elif has_commitment:
+            # Never end on an explicit yes. challenge-brief.md §3/Pattern D
+            # calls losing momentum after a commitment the single worst
+            # failure mode, so this floor holds even when the LLM path is
+            # unavailable and the generic fallback wanted to bail.
+            decision = fallback_action_ack()
 
     return _finalize(conversation_store, conversation_id, conv, decision, merchant_id)
 

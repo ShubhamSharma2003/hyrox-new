@@ -25,10 +25,13 @@ class Settings:
     llm_effort: str = os.environ.get("LLM_EFFORT", "medium")
     anthropic_api_key: str | None = os.environ.get("ANTHROPIC_API_KEY")
     openai_api_key: str | None = os.environ.get("OPENAI_API_KEY")
-    # Hard ceiling per LLM call. Kept well under the judge's 30s per-call
-    # timeout so we always have time left to fall back to the deterministic
-    # composer instead of timing out the whole request.
-    llm_timeout_seconds: float = float(os.environ.get("LLM_TIMEOUT_SECONDS", "18"))
+    # Hard ceiling per LLM call. The binding constraint is NOT the judge
+    # harness's documented 30s (challenge-testing-brief.md §5) — it's the
+    # official local harness, judge_simulator.py, whose BotClient uses a 15s
+    # timeout on /v1/tick and /v1/reply. A bot tuned to the 30s figure fails
+    # the dry run the challenge page tells you to pass. 12s leaves ~3s of
+    # headroom under that 15s for our own fallback + serialization.
+    llm_timeout_seconds: float = float(os.environ.get("LLM_TIMEOUT_SECONDS", "12"))
     llm_max_tokens: int = int(os.environ.get("LLM_MAX_TOKENS", "1024"))
 
     # --- Team / metadata -----------------------------------------------
@@ -44,6 +47,10 @@ class Settings:
     )
 
     # --- Operational limits (mirrors the testing brief's contract) -----
+    # Wall-clock cap on a whole /v1/tick, however many triggers it composes
+    # concurrently. Same reasoning as llm_timeout_seconds: sized for
+    # judge_simulator.py's 15s client timeout, not the brief's 30s.
+    tick_budget_seconds: float = float(os.environ.get("TICK_BUDGET_SECONDS", "13"))
     request_timeout_seconds: float = 30.0
     context_payload_cap_bytes: int = 500_000
     tick_action_cap: int = 20

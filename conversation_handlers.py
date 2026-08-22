@@ -77,6 +77,7 @@ def respond(
     conv.auto_reply_strikes = state.auto_reply_strikes
     conv.hostile_strikes = state.hostile_strikes
     conv.awaiting_qualification = state.awaiting_qualification
+    store.seed_merchant_counters(state.merchant_id, state.auto_reply_strikes, state.hostile_strikes)
 
     decision = asyncio.run(
         handle_reply(

@@ -121,6 +121,21 @@ def fallback_nudge() -> dict[str, Any]:
     }
 
 
+def fallback_action_ack() -> dict[str, Any]:
+    """Response to an explicit commitment ("ok let's do it") when the LLM path
+    is unavailable. Deliberately declarative — no question, no qualifying
+    language — because challenge-brief.md Pattern D marks going back to
+    qualification after a yes as the worst failure mode in production Vera."""
+    return {
+        "action": "send",
+        "body": "Done — I'm drafting it now and will send it here for your review shortly.",
+        "cta": "none",
+        "wait_seconds": None,
+        "rationale": "Fallback composer: explicit commitment detected; confirming in action mode rather than "
+        "asking another qualifying question.",
+    }
+
+
 def fallback_apology() -> dict[str, Any]:
     """First-strike response to hostile/annoyed input: apologize briefly, don't re-pitch."""
     return {

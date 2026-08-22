@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse
 from app.composer import compose_cached
 from app.config import settings
 from app.conversation import handle_reply
+from app.derive import derive_conversation_id, derive_send_as, derive_suppression_key, derive_template
 from app.llm.base import LLMProvider
 from app.llm.factory import build_provider
 from app.schemas import (
@@ -163,7 +164,7 @@ def _resolve_trigger_bundle(trigger_id: str) -> Optional[tuple[dict, dict, dict,
 
 async def _compose_action_for_trigger(trigger_id: str, trigger: dict, merchant: dict, category: dict, customer: Optional[dict]) -> Optional[ComposedAction]:
     merchant_id = merchant["merchant_id"]
-    conversation_id = f"conv_{merchant_id}_{trigger_id}"
+    conversation_id = derive_conversation_id(merchant, trigger)
     previously_sent = conversation_store.sent_bodies_for(merchant_id)
 
     result = await compose_cached(
@@ -175,19 +176,18 @@ async def _compose_action_for_trigger(trigger_id: str, trigger: dict, merchant: 
         provider=_provider,
     )
 
-    send_as = "merchant_on_behalf" if customer else "vera"
-    owner_or_name = merchant.get("identity", {}).get("owner_first_name") or merchant.get("identity", {}).get("name", "")
+    template_name, template_params = derive_template(merchant, trigger, customer)
     action = ComposedAction(
         conversation_id=conversation_id,
         merchant_id=merchant_id,
         customer_id=customer.get("customer_id") if customer else None,
-        send_as=send_as,
+        send_as=derive_send_as(customer),
         trigger_id=trigger_id,
-        template_name=f"vera_{trigger.get('kind', 'generic')}_v1",
-        template_params=[owner_or_name] if owner_or_name else [],
+        template_name=template_name,
+        template_params=template_params,
         body=result["body"],
         cta=result["cta"],
-        suppression_key=trigger.get("suppression_key", f"{trigger_id}:{merchant_id}"),
+        suppression_key=derive_suppression_key(trigger, merchant),
         rationale=result["rationale"],
     )
 
@@ -219,9 +219,24 @@ async def tick(req: TickRequest) -> TickResponse:
 
         candidates.append((trigger_id, trigger, merchant, category, customer))
 
-    # Highest urgency first; respect the per-tick action cap.
+    # Highest urgency first, so the cap below drops the least important work.
     candidates.sort(key=lambda c: -(c[1].get("urgency") or 0))
-    candidates = candidates[: settings.tick_action_cap]
+
+    # At most one message per merchant per tick. The FAQ technically permits
+    # several (one per conversation_id), but two messages landing on the same
+    # merchant's phone inside one 5-minute tick reads as spam, and the brief
+    # is explicit that restraint is rewarded and spam penalized. Highest
+    # urgency wins; anything dropped stays eligible on a later tick because
+    # its suppression key was never marked.
+    seen_merchants: set[str] = set()
+    deduped = []
+    for candidate in candidates:
+        merchant_id = candidate[2]["merchant_id"]
+        if merchant_id in seen_merchants:
+            continue
+        seen_merchants.add(merchant_id)
+        deduped.append(candidate)
+    candidates = deduped[: settings.tick_action_cap]
 
     if not candidates:
         return TickResponse(actions=[])
@@ -230,7 +245,7 @@ async def tick(req: TickRequest) -> TickResponse:
         asyncio.create_task(_compose_action_for_trigger(trigger_id, trigger, merchant, category, customer))
         for (trigger_id, trigger, merchant, category, customer) in candidates
     ]
-    done, pending = await asyncio.wait(tasks, timeout=25.0)
+    done, pending = await asyncio.wait(tasks, timeout=settings.tick_budget_seconds)
     for t in pending:
         t.cancel()
 

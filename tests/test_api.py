@@ -79,6 +79,52 @@ def test_tick_does_not_resend_same_suppression_key_twice(sample_category, sample
     assert len(r2.json()["actions"]) == 0  # already sent — suppressed
 
 
+def test_tick_sends_at_most_one_message_per_merchant(sample_category, sample_merchant, sample_trigger):
+    """Two messages to the same merchant inside one 5-minute tick reads as spam;
+    the highest-urgency trigger wins and the other stays eligible later."""
+    _push("category", "dentists", sample_category)
+    _push("merchant", sample_merchant["merchant_id"], sample_merchant)
+
+    low = dict(sample_trigger, id="trg_low", urgency=1, suppression_key="low:key")
+    high = dict(sample_trigger, id="trg_high", urgency=5, kind="renewal_due", suppression_key="high:key")
+    _push("trigger", low["id"], low)
+    _push("trigger", high["id"], high)
+
+    r = client.post("/v1/tick", json={"now": "2026-04-26T10:30:00Z", "available_triggers": [low["id"], high["id"]]})
+    actions = r.json()["actions"]
+    assert len(actions) == 1
+    assert actions[0]["trigger_id"] == "trg_high"  # urgency 5 beat urgency 1
+
+    # The dropped trigger was never suppressed, so it can still go out later.
+    r2 = client.post("/v1/tick", json={"now": "2026-04-26T10:35:00Z", "available_triggers": [low["id"]]})
+    assert len(r2.json()["actions"]) == 1
+
+
+def test_tick_never_exceeds_the_20_action_cap(sample_category, sample_merchant, sample_trigger):
+    _push("category", "dentists", sample_category)
+    trigger_ids = []
+    for i in range(25):
+        merchant = dict(sample_merchant, merchant_id=f"m_{i:03d}")
+        _push("merchant", merchant["merchant_id"], merchant)
+        trigger = dict(sample_trigger, id=f"trg_{i:03d}", merchant_id=merchant["merchant_id"],
+                       suppression_key=f"key:{i}")
+        _push("trigger", trigger["id"], trigger)
+        trigger_ids.append(trigger["id"])
+
+    r = client.post("/v1/tick", json={"now": "2026-04-26T10:30:00Z", "available_triggers": trigger_ids})
+    assert len(r.json()["actions"]) <= 20
+
+
+def test_tick_skips_expired_triggers(sample_category, sample_merchant, sample_trigger):
+    _push("category", "dentists", sample_category)
+    _push("merchant", sample_merchant["merchant_id"], sample_merchant)
+    expired = dict(sample_trigger, id="trg_expired", expires_at="2026-01-01T00:00:00Z")
+    _push("trigger", expired["id"], expired)
+
+    r = client.post("/v1/tick", json={"now": "2026-04-26T10:30:00Z", "available_triggers": [expired["id"]]})
+    assert r.json()["actions"] == []
+
+
 def test_tick_with_unknown_trigger_returns_empty_actions():
     r = client.post("/v1/tick", json={"now": "2026-04-26T10:30:00Z", "available_triggers": ["trg_does_not_exist"]})
     assert r.status_code == 200
