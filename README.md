@@ -1,0 +1,201 @@
+# Vera Message Engine — magicpin AI Challenge submission
+
+A stateful HTTP bot that implements the `compose(category, merchant, trigger, customer?)`
+contract from `challenge-brief.md`, exposed over the 5-endpoint API defined in
+`challenge-testing-brief.md`.
+
+## Approach
+
+```
+Judge Harness  ──HTTP/JSON──►  FastAPI (app/main.py)
+                                    │
+                    ┌───────────────┼────────────────┐
+                    ▼               ▼                ▼
+            /v1/context      /v1/tick           /v1/reply
+           (ContextStore)   (pick triggers,    (auto-reply / hostile /
+                              dedup, compose)    intent-transition floors,
+                                    │             then compose)
+                                    ▼
+                          app/composer.py
+                    (prompt build → LLM call →
+                     validate → retry → fallback)
+                                    │
+                        ┌───────────┴───────────┐
+                        ▼                       ▼
+                 app/llm/*Provider      app/fallback.py
+                 (Anthropic / OpenAI,   (deterministic template,
+                  JSON-schema output)    used on any LLM failure)
+```
+
+- **Context layer** (`app/store.py`): plain dicts behind a lock, versioned and
+  idempotent per `(scope, context_id)`, exactly as specified — no database, so
+  nothing to misconfigure during a 60-minute test window.
+- **Composer** (`app/composer.py`, `app/prompts.py`): builds a prompt from the
+  four context layers plus a *trigger-kind framing hint* (a lookup table with
+  a generic fallback — the FAQ is explicit that "the exam is fresh scenarios",
+  so the composer must work for a trigger kind it's never seen, not just the
+  ones in the seed dataset). Output is constrained to a JSON schema
+  (`output_config.format` on Anthropic, `response_format` on OpenAI) so there's
+  no free-text parsing to get wrong.
+- **Validation + retry** (`app/validation.py`): checks the rubric's explicit
+  penalty conditions — empty body, invalid CTA, taboo vocabulary for the
+  category, exact repetition — before a message ships. One corrective retry
+  with the specific failure fed back to the model; if that also fails, or the
+  LLM call itself errors or times out, `app/fallback.py`'s deterministic
+  template composer takes over so the bot never returns an empty or malformed
+  response.
+- **Conversation handling** (`app/conversation.py`): a hybrid design. A small
+  set of *deterministic floors* always hold regardless of what the model
+  decides — never a third attempt at a canned-auto-reply loop, always end
+  after a second hostile message, never repeat a sent body — implemented in
+  plain code so they can't be reasoned away by a prompt that handles a novel
+  scenario badly. Everything else (wording, tone, when to switch from
+  qualifying to action mode on an explicit commitment) is the LLM's call,
+  steered by heuristic flags computed alongside the floors.
+- **Tick composition runs concurrently** (`asyncio.gather`-style via
+  `asyncio.wait`) with a 25s wall-clock cap so a slow trigger can't starve the
+  rest of the tick or blow the judge's 30s per-call timeout.
+
+## Determinism, without temperature
+
+The brief asks for `compose()` to be deterministic and suggests
+`temperature=0`. Claude 5-family models (and OpenAI's newer reasoning models)
+removed sampling controls entirely — there's no `temperature` to pin. Instead,
+`compose_cached()` memoizes on a canonical hash of the exact four-context
+input: calling `compose()` twice with byte-identical inputs always returns the
+byte-identical output, regardless of what the model would sample the second
+time around. This is verified directly in `tests/test_composer.py` with a fake
+provider that returns *different* content on each call — the test proves the
+cache, not incidental model stability.
+
+## Tradeoffs
+
+- **Effort level (`LLM_EFFORT=medium` by default)**: composing a short
+  WhatsApp message doesn't need `high`/`xhigh` reasoning depth, and the judge's
+  hard 30s-per-call / 10 req/s budget rewards latency headroom over marginal
+  quality gains from deeper thinking. Raise it via env if you want to trade
+  latency for quality.
+- **`send_as` and `suppression_key` are computed in code, not asked of the
+  LLM.** Both are deterministic given the inputs (customer present → 
+  `merchant_on_behalf`; suppression key is already on the trigger) — asking a
+  model to reproduce a field it can only copy is pure hallucination surface
+  with no upside.
+- **In-memory state, no database.** The testing brief explicitly allows this
+  ("storing in memory is fine; just don't restart between calls") and it
+  removes an entire class of deployment failure for a 60-minute test window.
+  The tradeoff is that a process restart loses all context — acceptable here,
+  wrong for a real production Vera.
+- **Two LLM providers, not seven.** `judge_simulator.py` supports seven for
+  judge-side flexibility; the bot only needs one good one plus a fallback.
+  Anthropic is the default; OpenAI is a one-line env change
+  (`LLM_PROVIDER=openai`) if a key or quota issue comes up mid-test.
+- **The fallback composer is deliberately plain, not clever.** Its job is to
+  guarantee a grounded, non-fabricated, schema-valid response inside the time
+  budget when the LLM path fails — not to score well on its own. It only
+  activates on genuine LLM failure/timeout or exhausted validation retries.
+
+## What additional context would have helped most
+
+- **A real send/no-send outcome signal.** The rubric scores message quality
+  but the hardest real product decision — *should Vera message at all this
+  tick* — has no ground truth to learn against; `restraint is rewarded, spam
+  is penalized` (FAQ) is qualitative. A few labeled "don't send" triggers in
+  the dataset would sharpen that judgment call.
+- **Cross-merchant conversation examples for the same trigger kind at
+  different urgency levels** — the case studies are excellent but single-shot;
+  seeing the same `perf_dip` at urgency 2 vs. urgency 4 would make the
+  urgency-to-tone mapping less of a guess.
+
+## Repository layout
+
+```
+app/
+  main.py            FastAPI endpoints (/v1/context, /tick, /reply, /healthz, /metadata, /teardown)
+  config.py          env-driven settings
+  schemas.py         pydantic request/response models, mirrors the testing brief exactly
+  store.py           in-memory context store + conversation store
+  composer.py        compose_cached() — the deterministic, validated, LLM-backed composer
+  conversation.py    /v1/reply orchestration: floors + LLM-driven decisions
+  validation.py      rubric-penalty checks + conversation heuristics (hostile/canned/commitment/wait)
+  fallback.py        deterministic template composer (safety net)
+  prompts.py         system prompt, trigger-kind framing hints, JSON schemas
+  llm/               provider abstraction (Anthropic default, OpenAI optional)
+conversation_handlers.py   optional standalone multi-turn demo (challenge-brief.md §7.4)
+scripts/build_submission.py  generates submission.jsonl from the 30 canonical test pairs
+dataset/             seed dataset + generate_dataset.py (provided by the challenge)
+tests/               44 pytest tests, no LLM key required (LLM_PROVIDER=none)
+```
+
+## Running locally
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+cp .env.example .env   # fill in ANTHROPIC_API_KEY (or leave LLM_PROVIDER=none)
+export $(cat .env | xargs)
+
+uvicorn app.main:app --host 0.0.0.0 --port 8080
+```
+
+Health check: `curl localhost:8080/v1/healthz`
+
+## Testing
+
+```bash
+pytest                 # 44 tests, runs with LLM_PROVIDER=none — no API key needed
+```
+
+Against a running instance, use the provided harness for a scored dry run:
+
+```bash
+python3 dataset/generate_dataset.py --seed-dir dataset --out dataset/expanded
+# edit judge_simulator.py: set LLM_PROVIDER / LLM_API_KEY / BOT_URL
+python3 judge_simulator.py
+```
+
+## Generating submission.jsonl
+
+```bash
+python3 dataset/generate_dataset.py --seed-dir dataset --out dataset/expanded
+python3 scripts/build_submission.py
+```
+
+The committed `submission.jsonl` was generated with `LLM_PROVIDER=none` (no
+LLM key is available in this build environment) — every line is grounded in
+real context data via the deterministic fallback composer, just without an
+LLM's judgment on framing. Re-run the script with `ANTHROPIC_API_KEY` set for
+submission-quality output; the composer, validation, and endpoints are
+unchanged either way.
+
+## Deploying
+
+```bash
+docker build -t vera-bot .
+docker run -p 8080:8080 --env-file .env vera-bot
+```
+
+Or any Procfile-compatible host (Render/Railway/Fly): push this repo, set the
+env vars from `.env.example`, and the `Procfile` starts uvicorn on `$PORT`.
+
+## Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/v1/healthz` | liveness + loaded context counts |
+| GET | `/v1/metadata` | team identity + model in use |
+| POST | `/v1/context` | idempotent context push, versioned by `(scope, context_id)` |
+| POST | `/v1/tick` | bot-initiated sends for the judge's active triggers |
+| POST | `/v1/reply` | react to a merchant/customer reply: send / wait / end |
+| POST | `/v1/teardown` | optional — wipes all in-memory state |
+
+## Known limitations
+
+- Fabrication detection is heuristic (taboo-word and repetition checks), not
+  a full grounding verifier — a sufficiently subtle hallucinated number
+  wouldn't be caught before sending.
+- The fallback composer's "which fact to lead with" logic is simpler than the
+  LLM path's — it activates rarely (LLM failure/timeout only) so this is an
+  acceptable degradation, not the primary experience.
+- No persistence layer: a process restart mid-test loses all context, per the
+  testing brief's own allowance for in-memory state.
