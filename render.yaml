@@ -1,0 +1,42 @@
+# One-click deploy blueprint for Render (https://render.com).
+#
+# In Render: New -> Blueprint -> connect this repo -> pick the
+# claude/ai-challenge-system-wydm63 branch -> Apply. Render reads this file,
+# builds the service, and prompts for the one secret it needs.
+#
+# NOTE ON THE FREE PLAN: free web services sleep after ~15 minutes idle and
+# cold-start on the next request. The judge polls /v1/healthz every 60s and
+# three consecutive failures disqualify the run, so a cold start at the wrong
+# moment can cost you the whole test. Either upgrade to the Starter plan for
+# the evaluation window, or keep the service warm with an external ping (see
+# DEPLOY.md).
+services:
+  - type: web
+    name: vera-message-engine
+    runtime: python
+    plan: free
+    branch: claude/ai-challenge-system-wydm63
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn bot:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /v1/healthz
+    envVars:
+      - key: LLM_PROVIDER
+        value: openai
+      # sync: false = Render prompts you for this at deploy time and stores it
+      # encrypted. The key never goes in this file or in git.
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: gpt-4o
+      - key: LLM_EFFORT
+        value: medium
+      - key: TEAM_NAME
+        value: Team Vera
+      - key: TEAM_MEMBERS
+        value: Shubham Sharma
+      - key: CONTACT_EMAIL
+        value: shubham.sharma@nexxbase.com
+      - key: BOT_VERSION
+        value: 1.0.0
+      - key: PYTHON_VERSION
+        value: 3.11.9
