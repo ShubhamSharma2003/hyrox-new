@@ -84,3 +84,54 @@ def test_commitment_detected():
 def test_wants_time_detected():
     assert signals_wants_time("I'm busy right now, call you back later")
     assert not signals_wants_time("Yes let's do it")
+
+
+def test_commitment_detection_covers_real_accept_phrasings():
+    """The brief's own canonical accept, a bare yes, Hindi accepts, and the
+    "I want to join" intent named in challenge-brief.md §4 as production
+    Vera's #2 failure mode. A substring-only marker list missed all of them,
+    which left the never-end-on-a-yes floor in app.conversation unreachable."""
+    for message in [
+        "Yes, send me the abstract",
+        "yes",
+        "ok start it",
+        "start it",
+        "do it",
+        "haan bhej do",
+        "ha bhejo",
+        "theek hai",
+        "ji haan",
+        "I want to join",
+        "yes I want to join",
+        "Mujhe magicpin judrna hai.",
+        "sign me up",
+    ]:
+        assert signals_explicit_commitment(message), message
+
+
+def test_commitment_detection_rejects_refusals_questions_and_deferrals():
+    """Precision matters as much as recall: a false positive sends an
+    action acknowledgement ("Done - drafting it now") to someone who asked a
+    question or declined."""
+    for message in [
+        "not interested",
+        "no thanks",
+        "don't send this again",
+        "stop messaging me",
+        "nahi chahiye",
+        "what do you mean",
+        "do you have pricing?",
+        "starting price?",
+        "how much does it cost",
+        "who is this",
+        "is that a yes",
+        "maybe later",
+    ]:
+        assert not signals_explicit_commitment(message), message
+
+
+def test_deferral_outranks_affirmative_word():
+    """"ok, call you back later" must stay a deferral so the wait floor in
+    app.conversation still fires instead of an action acknowledgement."""
+    assert not signals_explicit_commitment("ok, call you back later")
+    assert not signals_explicit_commitment("sure, give me time")

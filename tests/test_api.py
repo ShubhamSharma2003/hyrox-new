@@ -158,3 +158,43 @@ def test_teardown_clears_state(sample_category):
     r = client.post("/v1/teardown")
     assert r.status_code == 200
     assert client.get("/v1/healthz").json()["contexts_loaded"]["category"] == 0
+
+
+def test_reply_response_omits_null_fields(sample_category, sample_merchant):
+    """The official harness reads optional fields as `data.get("body", "")`,
+    whose default only applies to ABSENT keys. A present-but-null `body`
+    returns None and crashes its `.lower()` call (judge_simulator.py 576/751/
+    786), failing the scenario even when ending was the right call. So an
+    `end`/`wait` must omit `body` rather than send null."""
+    _push("category", "dentists", sample_category)
+    _push("merchant", sample_merchant["merchant_id"], sample_merchant)
+
+    r = client.post(
+        "/v1/reply",
+        json={
+            "conversation_id": "conv_null_check",
+            "merchant_id": sample_merchant["merchant_id"],
+            "from_role": "merchant",
+            "message": "Stop messaging me. This is useless spam.",
+            "turn_number": 2,
+        },
+    )
+    assert r.status_code == 200
+    payload = r.json()
+    assert None not in payload.values()
+    # Emulate the harness's exact access pattern: this must not raise.
+    payload.get("body", "").lower()
+
+
+def test_tick_actions_omit_null_fields(sample_category, sample_merchant, sample_trigger):
+    _push("category", "dentists", sample_category)
+    _push("merchant", sample_merchant["merchant_id"], sample_merchant)
+    _push("trigger", sample_trigger["id"], sample_trigger)
+
+    r = client.post("/v1/tick", json={"now": "2026-04-26T10:30:00Z", "available_triggers": [sample_trigger["id"]]})
+    assert r.status_code == 200
+    actions = r.json()["actions"]
+    assert actions, "expected at least one composed action"
+    for action in actions:
+        assert None not in action.values()
+        action.get("body", "").lower()

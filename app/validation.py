@@ -136,15 +136,78 @@ def looks_like_canned_auto_reply(text: str) -> bool:
 
 
 COMMITMENT_MARKERS = [
-    "let's do it", "lets do it", "go ahead", "sure, do it", "ok do it", "yes please",
-    "haan kar do", "theek hai chalo", "confirm", "book it", "send it", "yes lets",
-    "okay lets do it", "i'm in", "im in", "sounds good, proceed", "proceed",
+    "let's do it", "lets do it", "go ahead", "go for it", "sure, do it", "ok do it",
+    "do it", "yes please", "haan kar do", "theek hai chalo", "confirm", "book it",
+    "send it", "yes lets", "okay lets do it", "i'm in", "im in", "sounds good",
+    "proceed", "please do", "why not", "let's go", "lets go",
 ]
+
+# challenge-brief.md §4 names this exact phrasing as production Vera's #2
+# failure mode: "When a merchant says 'I want to join,' production Vera often
+# goes back to qualifying questions instead of starting the action."
+JOIN_INTENT_MARKERS = [
+    "want to join", "wanna join", "like to join", "interested in joining",
+    "how do i join", "join karna", "join karna hai", "judna hai", "judrna hai",
+    "jurna hai", "judna chahta", "sign me up", "count me in",
+]
+
+# A refusal or a deferral outranks any affirmative word in the same message.
+REFUSAL_MARKERS = [
+    "not interested", "no thanks", "no thank you", "don't", "dont ", "do not",
+    "stop messaging", "stop sending", "unsubscribe", "remove me", "not required",
+    "no need", "nahi chahiye", "mat bhejo", "nahi",
+]
+
+# Bare affirmations, and affirmations that lead into an instruction. Matched on
+# the FIRST token only.
+AFFIRMATIVE_OPENERS = {
+    "yes", "yeah", "yep", "yup", "ya", "ok", "okay", "sure", "haan", "han", "ji",
+    "theek", "thik", "bilkul", "absolutely", "definitely", "confirmed", "done",
+}
+
+# Imperative instructions carrying no affirmative word ("send it", "bhej do").
+# Also matched on the first token only: substring matching turned "what do you
+# mean" and "starting price?" into commitments.
+ACTION_VERBS = {
+    "send", "start", "draft", "book", "proceed", "share", "schedule", "begin",
+    "setup", "bhej", "bhejo", "karo", "chalo", "shuru",
+}
+
+_TOKEN_RE = re.compile(r"[^a-z0-9'\s]+")
+
+
+def _lead_tokens(text: str) -> list[str]:
+    return _TOKEN_RE.sub(" ", text.lower()).split()[:2]
 
 
 def signals_explicit_commitment(text: str) -> bool:
+    """Detect that the recipient has said go.
+
+    Deliberately broader than a phrase list: the old substring-only version
+    missed the brief's own canonical accept ("Yes, send me the abstract"), a
+    bare "yes", every Hindi accept, and "I want to join" — so the
+    never-end-on-a-yes floor in app.conversation was unreachable for the most
+    common ways a merchant actually agrees.
+    """
     lower = text.lower()
-    return any(m in lower for m in COMMITMENT_MARKERS)
+
+    # "ok, call you back tomorrow" is a deferral, not a go-ahead: it must keep
+    # reaching the wait floor rather than triggering an action acknowledgement.
+    if any(m in lower for m in REFUSAL_MARKERS) or signals_wants_time(text):
+        return False
+
+    if any(m in lower for m in COMMITMENT_MARKERS):
+        return True
+    if any(m in lower for m in JOIN_INTENT_MARKERS):
+        return True
+
+    lead = _lead_tokens(text)
+    if not lead:
+        return False
+    # Affirmation must lead ("yes ...") — checking deeper would match "is that
+    # a yes". An imperative verb may sit one token in, so that a Hindi accept
+    # like "ha bhejo" is not missed.
+    return lead[0] in AFFIRMATIVE_OPENERS or any(t in ACTION_VERBS for t in lead)
 
 
 WAIT_MARKERS = ["call you back", "not now", "busy right now", "later today", "will check and reply", "give me time"]

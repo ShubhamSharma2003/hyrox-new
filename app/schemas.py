@@ -26,7 +26,10 @@ class ContextPush(BaseModel):
     context_id: str
     version: int
     payload: dict[str, Any]
-    delivered_at: str
+    # Optional even though the brief always sends it: it is never read (the
+    # store stamps its own `stored_at`), so rejecting a push for a missing
+    # timestamp would forfeit a whole context for nothing.
+    delivered_at: Optional[str] = None
 
 
 class ContextAck(BaseModel):
@@ -41,7 +44,9 @@ class ContextAck(BaseModel):
 # --- /v1/tick ----------------------------------------------------------
 
 class TickRequest(BaseModel):
-    now: str
+    # Absent/unparseable `now` falls back to wall-clock UTC in the handler
+    # rather than 400-ing the entire tick.
+    now: Optional[str] = None
     available_triggers: list[str] = Field(default_factory=list)
 
 
@@ -71,8 +76,12 @@ class ReplyRequest(BaseModel):
     customer_id: Optional[str] = None
     from_role: str
     message: str
-    received_at: str
-    turn_number: int
+    # Neither field is read — turn position comes from the conversation store,
+    # so both are tolerated as absent. The public brief's own /v1/reply example
+    # (magicpin.com/vera/ai-challenge) omits `received_at`; a 400 there would
+    # score as a malformed response.
+    received_at: Optional[str] = None
+    turn_number: Optional[int] = None
 
 
 class ReplyResponse(BaseModel):

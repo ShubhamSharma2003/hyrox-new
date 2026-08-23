@@ -23,31 +23,22 @@ before going further, or the bot will silently serve template messages.
 
 ---
 
-## 2. Regenerate the 30 messages with a real model (5 min)
+## 2. submission.jsonl — already regenerated
 
-The committed `submission.jsonl` was produced by the fallback composer, because
-no working key was available when it was generated. Every fact in it is real,
-but the framing is mechanical and it will score poorly on the rubric's
-*engagement compulsion* dimension.
-
-Run this on your own machine so the key never leaves it:
+`submission.jsonl` has been regenerated with `openai:gpt-4o`: 30 lines, all
+LLM-composed, no fallback output and no leaked context ids. Nothing to do here
+unless you change the model or the prompts, in which case re-run:
 
 ```bash
-git clone -b claude/ai-challenge-system-wydm63 https://github.com/ShubhamSharma2003/hyrox-new
-cd hyrox-new
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-
 python3 dataset/generate_dataset.py --seed-dir dataset --out dataset/expanded
-export OPENAI_API_KEY=sk-proj-YOURKEY
 python3 scripts/build_submission.py
 ```
 
-Read a few lines of the regenerated `submission.jsonl`. They should now sound
-like a person who knows the merchant's business, not a mail-merge. Commit it:
+`.env` is loaded automatically (see `app/config.py`), so the key does not need
+to be exported by hand. Verify a rebuild before committing it:
 
 ```bash
-git add submission.jsonl && git commit -m "regenerate submission with live model" && git push
+grep -ci "fallback composer" submission.jsonl   # must be 0
 ```
 
 ---
@@ -84,7 +75,7 @@ upgrading, and enough to prevent the spin-down.
 
 ---
 
-## 4. Verify before you submit (2 min)
+## 4. Verify before you submit (5 min)
 
 Open in a browser — you should see `"status": "ok"`:
 
@@ -92,23 +83,50 @@ Open in a browser — you should see `"status": "ok"`:
 https://your-bot.onrender.com/v1/healthz
 ```
 
-Then run the behavioural check against the live URL:
+Confirm the deployed instance actually has its key. If `model` reads
+`fallback-template-composer` instead of `openai:gpt-4o`, `OPENAI_API_KEY`
+never reached the service and every message will be a template:
+
+```bash
+curl -sS https://your-bot.onrender.com/v1/metadata
+```
+
+Then the behavioural check (4 scenarios) against the live URL:
 
 ```bash
 python3 scripts/harness_smoke.py https://your-bot.onrender.com
 ```
 
-All three scenarios should pass. Then the real scored run:
+Then the real scored run. Both the key and the target URL are read from the
+environment, so no edit to `judge_simulator.py` is needed:
 
 ```bash
-# edit judge_simulator.py: set LLM_PROVIDER, LLM_API_KEY, and
-# BOT_URL = "https://your-bot.onrender.com"
-python3 judge_simulator.py
+BOT_URL=https://your-bot.onrender.com python3 judge_simulator.py
 ```
 
-This prints a score out of 50 across the five rubric dimensions. This is the
-one number nobody has seen yet. If anything scores below ~6, that dimension is
-worth a prompt tweak in `app/prompts.py` before submitting.
+On macOS framework Python this fails with `CERTIFICATE_VERIFY_FAILED`: the
+simulator uses stdlib `urllib`, which reads the (empty) system trust store
+rather than `certifi` the way the bot's `httpx` client does. Prefix it:
+
+```bash
+SSL_CERT_FILE=$(python3 -c "import certifi;print(certifi.where())") \
+  BOT_URL=https://your-bot.onrender.com python3 judge_simulator.py
+```
+
+This prints a score out of 50 across the five rubric dimensions. If anything
+scores below ~6, that dimension is worth a prompt tweak in `app/prompts.py`
+before submitting.
+
+> **Reset between runs.** Auto-reply and hostile strikes are counted per
+> merchant and outlive individual conversations (deliberately — a WhatsApp
+> auto-responder belongs to a phone number, not a thread). A second judge pass
+> against a bot still holding strikes from the first can end conversations
+> early, and a re-pushed `version: 1` context is correctly rejected as
+> `stale_version`. Clear it between passes:
+>
+> ```bash
+> curl -sS -X POST https://your-bot.onrender.com/v1/teardown
+> ```
 
 ---
 

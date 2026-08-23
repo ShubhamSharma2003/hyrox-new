@@ -20,14 +20,24 @@ Author: magicpin AI Challenge Team
 # ██████  CONFIGURATION - EDIT THIS SECTION ██████
 # =============================================================================
 
-# Your bot's URL (where your bot is running)
-BOT_URL = "http://localhost:8080"
+# Your bot's URL (where your bot is running). Override without editing this
+# file:  BOT_URL=https://your-bot.onrender.com python3 judge_simulator.py
+import os as _os_url
+BOT_URL = _os_url.environ.get("BOT_URL", "http://localhost:8080")
 
 # Choose your LLM provider: "openai", "anthropic", "gemini", "deepseek", "groq", "ollama", "openrouter"
 LLM_PROVIDER = "openai"
 
-# Your API key (paste your key here)
-LLM_API_KEY = ""  # <-- PUT YOUR API KEY HERE
+# Your API key. Read from the environment (.env is loaded below) instead of
+# being pasted here: this file is tracked by git, so a hardcoded key would be
+# one `git add -A` away from being committed and pushed.
+import os as _os
+try:
+    from dotenv import load_dotenv as _load_dotenv
+    _load_dotenv(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), ".env"), override=False)
+except ImportError:
+    pass
+LLM_API_KEY = _os.environ.get("LLM_API_KEY") or _os.environ.get("OPENAI_API_KEY", "")
 
 # Model to use (leave empty for default, or specify like "gpt-4o", "claude-3-5-sonnet-20241022", etc.)
 LLM_MODEL = ""  # <-- Optional: specify model or leave empty for default

@@ -31,11 +31,11 @@ services:
       - key: LLM_EFFORT
         value: medium
       - key: TEAM_NAME
-        value: Team Vera
+        value: Shubham Sharma
       - key: TEAM_MEMBERS
         value: Shubham Sharma
       - key: CONTACT_EMAIL
-        value: shubham.sharma@nexxbase.com
+        value: sshubham.2003@gmail.com
       - key: BOT_VERSION
         value: 1.0.0
       - key: PYTHON_VERSION

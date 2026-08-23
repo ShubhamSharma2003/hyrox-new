@@ -8,6 +8,26 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
+
+# .env.example tells operators to "copy to .env", so honour that here rather
+# than making it a lie that silently costs a whole run: without this, a local
+# .env holding OPENAI_API_KEY is ignored and the bot spends the entire test on
+# the fallback composer while looking healthy. Real environment variables still
+# win, so a deploy target that injects its own config (Render, Docker -e) is
+# unaffected. Best-effort: a missing python-dotenv must never block boot.
+def _load_dotenv() -> None:
+    env_file = Path(__file__).resolve().parent.parent / ".env"
+    if not env_file.is_file():
+        return
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+    load_dotenv(env_file, override=False)
+
+
+_load_dotenv()
 
 
 def _env_list(name: str, default: str) -> list[str]:
@@ -63,9 +83,9 @@ class Settings:
     llm_max_concurrency: int = int(os.environ.get("LLM_MAX_CONCURRENCY", "6"))
 
     # --- Team / metadata -----------------------------------------------
-    team_name: str = os.environ.get("TEAM_NAME", "Team Vera")
+    team_name: str = os.environ.get("TEAM_NAME", "Shubham Sharma")
     team_members: list[str] = field(default_factory=lambda: _env_list("TEAM_MEMBERS", "Shubham Sharma"))
-    contact_email: str = os.environ.get("CONTACT_EMAIL", "shubham.sharma@nexxbase.com")
+    contact_email: str = os.environ.get("CONTACT_EMAIL", "sshubham.2003@gmail.com")
     bot_version: str = os.environ.get("BOT_VERSION", "1.0.0")
     approach: str = os.environ.get(
         "BOT_APPROACH",
